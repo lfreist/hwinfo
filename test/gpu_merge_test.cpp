@@ -144,6 +144,79 @@ TEST(GpuMerge, ConflictingOrUnknownDevicesAreDropped) {
   EXPECT_FALSE(gpus[0].compute_units);
 }
 
+TEST(GpuMerge, WslAddsNvmlDevicesWithoutCollapsingIdenticalCards) {
+  std::vector<Gpu> gpus;
+  auto first = backend_gpu(0x10de, 0x2820, std::nullopt);
+  first.uuid = uuid(1);
+  first.name = "GPU 1";
+  auto second = first;
+  second.uuid = uuid(2);
+  second.name = "GPU 2";
+  auto cuda = second;
+  cuda.compute_units = 36;
+  const std::vector<BackendResult> results{{first, second}, {cuda}};
+  merge(gpus, results, true);
+
+  ASSERT_EQ(gpus.size(), 2u);
+  EXPECT_EQ(gpus[0].name, "GPU 1");
+  EXPECT_EQ(gpus[1].name, "GPU 2");
+  EXPECT_EQ(gpus[0].type, GpuType::discrete);
+  EXPECT_EQ(gpus[0].unified_memory, false);
+  EXPECT_FALSE(gpus[0].compute_units);
+  EXPECT_EQ(gpus[1].compute_units, 36u);
+}
+
+TEST(GpuMerge, WslDeduplicatesNvmlDevicesByIdentity) {
+  std::vector gpus{os_gpu(0x10de, 0x2820, "0000:01:00.0", GpuType::discrete)};
+  auto matched = backend_gpu(0x10de, 0x2820, "0000:01:00.0");
+  matched.name = "NVML GPU";
+  auto other = backend_gpu(0x10de, 0x2820, "0000:02:00.0");
+  other.name = "Other GPU";
+  const std::vector<BackendResult> results{{matched, other}};
+  merge(gpus, results, true);
+
+  ASSERT_EQ(gpus.size(), 2u);
+  EXPECT_EQ(gpus[0].name, "NVML GPU");
+  EXPECT_EQ(gpus[1].name, "Other GPU");
+}
+
+TEST(GpuMerge, WslWithoutNvmlDevicesKeepsOsResults) {
+  std::vector gpus{os_gpu(0x10de, 0x2820, "0000:01:00.0", GpuType::discrete)};
+  const std::vector<BackendResult> results{{}};
+  merge(gpus, results, true);
+  ASSERT_EQ(gpus.size(), 1u);
+  EXPECT_EQ(gpus[0].name, "OS name");
+}
+
+TEST(GpuMerge, WslMatchesAnExistingGpuByUuidWithoutPci) {
+  Gpu os;
+  os.uuid = uuid(1);
+  std::vector gpus{os};
+  Gpu nvml;
+  nvml.uuid = uuid(1);
+  nvml.name = "NVML GPU";
+  const std::vector<BackendResult> results{{nvml}};
+  merge(gpus, results, true);
+  ASSERT_EQ(gpus.size(), 1u);
+  EXPECT_EQ(gpus[0].name, "NVML GPU");
+}
+
+TEST(GpuMerge, WslPrefersUuidWhenDevicesShareAPciAddress) {
+  auto first = backend_gpu(0x10de, 0x2820, "0000:01:00.0");
+  first.uuid = uuid(1);
+  auto second = first;
+  second.uuid = uuid(2);
+  auto cuda = second;
+  cuda.compute_units = 36;
+  const std::vector<BackendResult> results{{first, second}, {cuda}};
+  std::vector<Gpu> gpus;
+  merge(gpus, results, true);
+
+  ASSERT_EQ(gpus.size(), 2u);
+  EXPECT_FALSE(gpus[0].compute_units);
+  EXPECT_EQ(gpus[1].compute_units, 36u);
+}
+
 TEST(GpuMerge, TypeAndUnifiedMemory) {
   std::vector gpus{os_gpu(0x1002, 0x15bf, "0000:c1:00.0", GpuType::unknown),
                    os_gpu(0x1af4, 0x1050, "0000:00:01.0", GpuType::virtualized)};

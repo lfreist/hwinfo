@@ -341,12 +341,15 @@ void add_pci_gpus_without_drm(std::vector<Gpu>& gpus) {
 
 result<std::vector<Gpu>> gpus(const GpuQuery& query) {
   const fs::path drm = "/sys/class/drm";
+  const bool wsl = internal::contains_ignore_case(
+      internal::read_attribute("/proc/sys/kernel/osrelease").value_or(""), "microsoft");
   std::error_code ec;
   fs::directory_iterator it(drm, ec);
-  if (ec == std::errc::no_such_file_or_directory) {
+  const bool drm_missing = ec == std::errc::no_such_file_or_directory;
+  if (drm_missing && !wsl) {
     return std::vector<Gpu>{};  // no DRM driver loaded
   }
-  if (ec) {
+  if (ec && ec != std::errc::no_such_file_or_directory) {
     return std::unexpected(error{ec, drm.string()});
   }
   std::vector<std::pair<std::uint32_t, fs::path>> cards;
@@ -402,8 +405,10 @@ result<std::vector<Gpu>> gpus(const GpuQuery& query) {
     result.push_back(std::move(gpu));
   }
 
-  add_pci_gpus_without_drm(result);
-  internal::gpu::enrich(result, query);
+  if (!drm_missing) {
+    add_pci_gpus_without_drm(result);
+  }
+  internal::gpu::enrich(result, query, wsl && query.nvml);
   internal::order_gpus(result);
   return result;
 }

@@ -57,9 +57,10 @@ struct GpuApi {
 /**
  * A GPU.
  *
- * The device list and the basic fields come from the operating system. Everything else is filled in from vendor and
- * compute libraries found at runtime (NVML and CUDA for NVIDIA, Level Zero for Intel, OpenCL for all vendors, amdgpu /
- * KFD sysfs for AMD on Linux), preferring the vendor's own library. Fields stay empty when no source provides them.
+ * The device list and the basic fields come from the operating system, except that NVML can also discover NVIDIA GPUs
+ * on WSL. Everything else is filled in from vendor and compute libraries found at runtime (NVML and CUDA for NVIDIA,
+ * Level Zero for Intel, OpenCL for all vendors, amdgpu / KFD sysfs for AMD on Linux), preferring the vendor's own
+ * library. Fields stay empty when no source provides them.
  */
 struct Gpu {
   std::uint32_t index = 0;  // position in gpus(); see there for the order

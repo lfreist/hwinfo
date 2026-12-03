@@ -29,19 +29,19 @@ using BackendResult = std::vector<Gpu>;
  * priority: a field known by several backends is taken from the first one, and backends override the OS values.
  *
  * Backend devices are matched to OS GPUs by PCI address, LUID or UUID; failing that by PCI vendor and device id (or by
- * vendor alone) when exactly one GPU fits. Never by name. Unmatched backend devices are dropped, so a backend can
- * neither duplicate a GPU nor add one the OS does not know.
+ * vendor alone) when exactly one GPU fits. Never by name. Unmatched backend devices are normally dropped. When
+ * `add_nvml_devices` is true, the first result is NVML and its unmatched devices are added (for WSL).
  */
-void merge(std::vector<Gpu>& gpus, std::span<const BackendResult> results);
+void merge(std::vector<Gpu>& gpus, std::span<const BackendResult> results, bool add_nvml_devices = false);
 
 // Queries the backends selected by `query`, ordered by priority (vendor libraries first, OpenCL last).
 std::vector<BackendResult> query_backends(const GpuQuery& query);
 
 // query_backends() + merge().
-inline void enrich(std::vector<Gpu>& gpus, const GpuQuery& query) {
-  if (!gpus.empty()) {
+inline void enrich(std::vector<Gpu>& gpus, const GpuQuery& query, bool add_nvml_devices = false) {
+  if (!gpus.empty() || add_nvml_devices) {
     const auto results = query_backends(query);
-    merge(gpus, results);
+    merge(gpus, results, add_nvml_devices);
   }
 }
 

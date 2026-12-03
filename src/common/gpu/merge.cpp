@@ -55,15 +55,17 @@ std::optional<std::size_t> unique(const std::vector<Gpu>& gpus, const Gpu& devic
   return found;
 }
 
-std::optional<std::size_t> find_match(const std::vector<Gpu>& gpus, const Gpu& device) {
-  // unique identifiers
+std::optional<std::size_t> find_identity_match(const std::vector<Gpu>& gpus, const Gpu& device) {
   for (std::size_t i = 0; i < gpus.size(); ++i) {
     if (both_equal(address(gpus[i]), address(device)) || both_equal(gpus[i].luid, device.luid) ||
         both_equal(gpus[i].uuid, device.uuid)) {
       return i;
     }
   }
-  // PCI ids, then vendor alone
+  return std::nullopt;
+}
+
+std::optional<std::size_t> find_weak_match(const std::vector<Gpu>& gpus, const Gpu& device) {
   if (vendor_id(device) != 0 && device_id(device) != 0) {
     if (auto i = unique(gpus, device, [&](const Gpu& gpu) {
           return vendor_id(gpu) == vendor_id(device) && device_id(gpu) == device_id(device);
@@ -73,6 +75,21 @@ std::optional<std::size_t> find_match(const std::vector<Gpu>& gpus, const Gpu& d
   }
   if (vendor_id(device) != 0) {
     return unique(gpus, device, [&](const Gpu& gpu) { return vendor_id(gpu) == vendor_id(device); });
+  }
+  return std::nullopt;
+}
+
+std::optional<std::size_t> find_wsl_identity_match(const std::vector<Gpu>& gpus, const Gpu& device) {
+  for (std::size_t i = 0; i < gpus.size(); ++i) {
+    if (both_equal(gpus[i].uuid, device.uuid)) {
+      return i;
+    }
+  }
+  for (std::size_t i = 0; i < gpus.size(); ++i) {
+    if (!both_differ(gpus[i].uuid, device.uuid) &&
+        (both_equal(address(gpus[i]), address(device)) || both_equal(gpus[i].luid, device.luid))) {
+      return i;
+    }
   }
   return std::nullopt;
 }
@@ -146,12 +163,23 @@ void overlay(Gpu& gpu, const Gpu& device) {
 
 }  // namespace
 
-void merge(std::vector<Gpu>& gpus, std::span<const BackendResult> results) {
+void merge(std::vector<Gpu>& gpus, std::span<const BackendResult> results, bool add_nvml_devices) {
   // 1. match, highest priority first: keys learned from earlier backends help later ones
   std::vector<std::vector<std::optional<std::size_t>>> matches(results.size());
   for (std::size_t r = 0; r < results.size(); ++r) {
     for (const auto& device : results[r]) {
-      const auto match = find_match(gpus, device);
+      auto match = add_nvml_devices ? find_wsl_identity_match(gpus, device) : find_identity_match(gpus, device);
+      if (!match && !(add_nvml_devices && r == 0)) {
+        match = find_weak_match(gpus, device);
+      }
+      if (!match && add_nvml_devices && r == 0) {
+        match = gpus.size();
+        gpus.push_back(device);
+        if (gpus.back().pci && gpus.back().type == GpuType::unknown) {
+          gpus.back().type = classify_pci_gpu(*gpus.back().pci);
+          gpus.back().unified_memory = unified_memory(gpus.back().type);
+        }
+      }
       if (match) {
         absorb_keys(gpus[*match], device);
       }
