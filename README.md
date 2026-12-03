@@ -230,8 +230,9 @@ See [live_monitorMain.cpp](examples/live_monitorMain.cpp) for a complete example
 ### GPU vendor libraries
 
 `gpus()` and `GpuSampler` start from what the operating system reports and add details from vendor and compute
-libraries, if installed. They are loaded at runtime (`dlopen` / `LoadLibrary`): hwinfo has no build or link dependency
-on any of them, and a missing library is simply skipped.
+libraries, if installed. On WSL, NVML can also discover NVIDIA GPUs not exposed through DRM or PCI sysfs. Libraries are
+loaded at runtime (`dlopen` / `LoadLibrary`): hwinfo has no build or link dependency on any of them, and a missing
+library is simply skipped.
 
 | Library                                                | Ships with            | Adds                                                                                                   |
 |--------------------------------------------------------|-----------------------|--------------------------------------------------------------------------------------------------------|
@@ -255,6 +256,7 @@ Things to know:
 - The first use of CUDA or OpenCL in a process takes ~100 ms each; the libraries stay loaded afterwards.
 - Vendor libraries power up a discrete GPU that is runtime suspended (idle laptop dGPUs). `GpuQuery::os_only()` never
   does. `GpuSampler` does not wake up a suspended GPU (Linux): it reports `suspended` instead.
+- WSL may not support all NVML properties or monitoring metrics; unavailable fields remain empty.
 - Live data of Intel integrated GPUs needs access to the i915 / xe perf PMU (`perf_event_paranoid` <= 2 or
   `CAP_PERFMON`); otherwise utilization stays empty.
 
