@@ -26,7 +26,8 @@ class StatusSource {
 // Each returns nullptr if the source does not know the GPU (library missing, other vendor, ...).
 std::unique_ptr<StatusSource> nvml_source(const Gpu& gpu);
 std::unique_ptr<StatusSource> level_zero_source(const Gpu& gpu);
-std::unique_ptr<StatusSource> os_source(const Gpu& gpu);  // platform specific: src/<platform>/monitoring/gpu.cpp
+std::unique_ptr<StatusSource> adlx_source(const Gpu& gpu);  // Windows only; nullptr elsewhere
+std::unique_ptr<StatusSource> os_source(const Gpu& gpu);    // platform specific: src/<platform>/monitoring/gpu.cpp
 
 // Whether the GPU is powered down by runtime power management, so that querying it would wake it up (platform
 // specific; only detectable on Linux).

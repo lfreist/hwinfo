@@ -14,8 +14,10 @@
 #include <vector>
 
 #include "internal/file.h"
+#include "internal/gpu.h"
 #include "internal/gpu_monitor.h"
 #include "internal/pci.h"
+#include "internal/rapl.h"
 
 namespace hwinfo::internal::gpu {
 
@@ -41,7 +43,12 @@ std::optional<T> number(const fs::path& path) {
 // the PCIe link state.
 class SysfsSource final : public StatusSource {
  public:
-  explicit SysfsSource(fs::path device) : _device(std::move(device)) {
+  // `uncore`: the RAPL zone holding the GPU of an Intel CPU, for integrated GPUs without hwmon power sensor
+  SysfsSource(fs::path device, std::optional<fs::path> uncore) : _device(std::move(device)) {
+    if (uncore) {
+      _uncore.emplace(*uncore);
+      static_cast<void>(_uncore->sample(now_us()));  // baseline
+    }
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(_device / "hwmon", ec)) {
       _hwmon = entry.path();
@@ -71,6 +78,11 @@ class SysfsSource final : public StatusSource {
     }
     if (_hwmon) {
       sample_hwmon(*_hwmon, status);
+    }
+    if (_uncore && !status.power) {
+      if (const auto power = _uncore->sample(now_us()); power && *power) {
+        fill(status.power, *power);
+      }
     }
     if (_card) {
       // i915: gt_act_freq_mhz, xe: device/tile0/gt0/freq0/act_freq
@@ -106,6 +118,14 @@ class SysfsSource final : public StatusSource {
         fill(status.power, std::optional(Power{static_cast<std::uint64_t>(*watts * 1e6)}));
       }
     }
+    // power limit in effect: amdgpu / nouveau power1_cap, i915 / xe power1_max (PL1, 0 = disabled)
+    auto limit = number<std::uint64_t>(hwmon / "power1_cap");
+    if (!limit) {
+      limit = number<std::uint64_t>(hwmon / "power1_max");
+    }
+    if (limit && *limit > 0) {
+      fill(status.power_limit, std::optional(Power{*limit}));
+    }
     if (const auto pwm = number<std::uint32_t>(hwmon / "pwm1")) {
       const auto max = number<std::uint32_t>(hwmon / "pwm1_max").value_or(255);
       if (max > 0) {
@@ -125,13 +145,29 @@ class SysfsSource final : public StatusSource {
   std::optional<fs::path> _hwmon;
   std::optional<fs::path> _card;
   CounterRate _energy;
+  std::optional<rapl::EnergyMeter> _uncore;
 };
+
+// The RAPL "uncore" zone (power plane 1) of the first package: the integrated GPU of Intel client CPUs.
+std::optional<fs::path> intel_uncore_zone(const Gpu& gpu) {
+  if (gpu.type != GpuType::integrated || !gpu.pci || gpu.pci->vendor_id != pci_vendor::intel) {
+    return std::nullopt;
+  }
+  for (const auto& package : rapl::packages()) {
+    for (const auto& subzone : package.subzones) {
+      if (subzone.name == "uncore") {
+        return subzone.path;
+      }
+    }
+  }
+  return std::nullopt;
+}
 
 }  // namespace
 
 std::unique_ptr<StatusSource> os_source(const Gpu& gpu) {
   const auto path = pci_path(gpu);
-  return path ? std::make_unique<SysfsSource>(*path) : nullptr;
+  return path ? std::make_unique<SysfsSource>(*path, intel_uncore_zone(gpu)) : nullptr;
 }
 
 bool is_suspended(const Gpu& gpu) {

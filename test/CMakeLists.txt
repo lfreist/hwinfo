@@ -31,6 +31,7 @@ add_executable(hwinfo_tests
         ${PROJECT_SOURCE_DIR}/src/common/gpu/merge.cpp
         ${PROJECT_SOURCE_DIR}/src/common/gpu/nvidia.cpp
         pci_test.cpp
+        power_test.cpp
         monitor_test.cpp
         smoke_test.cpp
         virtualization_test.cpp

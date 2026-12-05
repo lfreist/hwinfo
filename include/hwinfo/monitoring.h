@@ -3,8 +3,8 @@
 
 // Dynamic system state (utilization, free memory, battery charge, ...) and a periodic Monitor.
 //
-// Each function is implemented by the library of its component (CpuSampler / cpu_frequencies: hwinfo_cpu,
-// memory_usage: hwinfo_ram, battery_status: hwinfo_battery, GpuSampler: hwinfo_gpu).
+// Each function is implemented by the library of its component (CpuSampler / CpuPowerSampler / cpu_frequencies:
+// hwinfo_cpu, memory_usage: hwinfo_ram, battery_status: hwinfo_battery, GpuSampler: hwinfo_gpu).
 
 #pragma once
 
@@ -63,6 +63,60 @@ class HWINFO_API CpuSampler {
 
  private:
   std::vector<detail::CpuTicks> _last;  // [0]: all cores, [1 + i]: logical core i
+};
+
+// Power limits of a CPU package in effect right now. Firmware and OS change them at runtime, e.g. with the platform
+// profile or when the system gets hot.
+struct CpuPowerLimits {
+  std::uint32_t socket = 0;          // Cpu::socket
+  std::optional<Power> sustained{};  // Intel PL1 ("long term"), often above Cpu::tdp on desktops and gaming laptops
+  std::optional<Power> burst{};      // Intel PL2 ("short term"), for a few seconds
+  std::optional<Power> peak{};       // Intel PL4 ("peak power"), current peaks
+
+  friend bool operator==(const CpuPowerLimits&, const CpuPowerLimits&) = default;
+};
+
+// Power limits per CPU package, from Intel RAPL (Linux; readable without root). Where the limits are set both through
+// MSRs and MMIO, the lower one is in effect and reported. errc::not_supported on other platforms and CPUs (AMD).
+[[nodiscard]] HWINFO_API result<std::vector<CpuPowerLimits>> cpu_power_limits();
+
+// Average power draw of the CPU package(s) over a time span. Values of several sockets are summed.
+struct CpuPower {
+  // Whole package: cores, caches, memory controller, integrated GPU. Empty on Apple Silicon, which only reports the
+  // CPU clusters (in `cores`; the GPU power is in GpuStatus::power).
+  std::optional<Power> package{};
+  std::optional<Power> cores{};  // the CPU cores alone (part of package)
+};
+
+/**
+ * Measures the power draw of the CPU between two points in time, from the energy counters of the processor.
+ *
+ *   hwinfo::CpuPowerSampler sampler;          // takes the baseline
+ *   std::this_thread::sleep_for(500ms);
+ *   auto power = sampler.sample();            // average power of the last 500 ms; new baseline
+ *
+ * Sources: Linux: Intel / AMD RAPL powercap (readable by root only, since the counters leak information about the
+ * data being processed), Windows: the Energy Meter Interface (Intel RAPL), macOS: IOReport energy model (Apple
+ * Silicon; a private framework) or the SMC's package power sensor (Intel Macs; an instantaneous reading, not an
+ * average). sample() fails with errc::permission_denied if the counters exist but are not readable, and with
+ * errc::not_supported if there are none (e.g. most ARM boards).
+ *
+ * The energy counters wrap around: sample at least every few minutes (RAPL counters of AMD CPUs wrap after ~65 kJ,
+ * i.e. after ~10 minutes at 100 W). A counter that wrapped more than once between two samples goes unnoticed.
+ */
+class HWINFO_API CpuPowerSampler {
+ public:
+  CpuPowerSampler();
+  CpuPowerSampler(CpuPowerSampler&&) noexcept;
+  CpuPowerSampler& operator=(CpuPowerSampler&&) noexcept;
+  ~CpuPowerSampler();
+
+  // Average power since construction or the previous call to sample().
+  [[nodiscard]] result<CpuPower> sample();
+
+ private:
+  struct State;
+  std::unique_ptr<State> _state;
 };
 
 // Current clock rate per logical core, indexed by OS CPU number (see Core::logical_ids). Offline cores report 0 Hz.
@@ -168,6 +222,7 @@ struct GpuStatus {
   std::optional<Bytes> memory_total{};
   std::optional<double> temperature{};      // degrees Celsius, GPU die
   std::optional<Power> power{};             // current power draw of the board (or GPU package)
+  std::optional<Power> power_limit{};       // board power limit in effect (see Gpu::power_limit for the default)
   std::optional<Hertz> frequency{};         // current graphics / shader clock
   std::optional<Hertz> memory_frequency{};  // current memory clock
   std::optional<double> fan_speed{};        // [0, 1] of the maximum fan speed
@@ -183,9 +238,10 @@ struct GpuStatus {
  *   std::this_thread::sleep_for(500ms);
  *   auto status = sampler.sample();
  *
- * Sources, by priority: NVML (NVIDIA), Level Zero Sysman (Intel), the operating system (Linux: amdgpu / hwmon sysfs,
- * Windows: performance counters, macOS: IOKit performance statistics). `query` selects the vendor libraries as for
- * gpus(). Fields no source provides stay empty; sample() fails with errc::not_supported if there is no source at all.
+ * Sources, by priority: NVML (NVIDIA), Level Zero Sysman (Intel), ADLX (AMD on Windows), the operating system (Linux:
+ * amdgpu / hwmon sysfs and RAPL, Windows: performance counters, macOS: IOKit performance statistics, IOReport and SMC).
+ * `query` selects the vendor libraries as for gpus(). Fields no source provides stay empty; sample() fails with
+ * errc::not_supported if there is no source at all.
  */
 class HWINFO_API GpuSampler {
  public:

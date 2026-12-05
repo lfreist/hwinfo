@@ -19,6 +19,9 @@ std::vector<BackendResult> query_backends([[maybe_unused]] const GpuQuery& query
   if (query.level_zero) {
     results.push_back(level_zero_devices());
   }
+  if (query.adlx) {
+    results.push_back(adlx_devices());
+  }
   if (query.opencl) {
     results.push_back(opencl_devices());
   }

@@ -49,6 +49,7 @@ BackendResult nvml_devices();
 BackendResult cuda_devices();
 BackendResult level_zero_devices();
 BackendResult opencl_devices();
+BackendResult adlx_devices();  // Windows only; empty elsewhere
 
 // Fills the fields of a GPU from its CUDA compute capability: architecture name and CUDA cores per SM.
 void apply_compute_capability(Gpu& gpu, int major, int minor);

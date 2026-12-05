@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "internal/apple_cf.h"
+#include "internal/apple_ioreport.h"
 #include "internal/gpu_monitor.h"
 #include "internal/pci.h"
 
@@ -40,12 +41,34 @@ std::optional<T> statistic(CFTypeRef statistics, CFStringRef key) {
   return cf::to_number<T>(cf::dictionary_value(statistics, key));
 }
 
+// The power of an Apple Silicon GPU from the IOReport energy model.
+class PowerReader {
+ public:
+  explicit PowerReader(const Gpu& gpu) {
+    if (!gpu.pci) {
+      _energy.emplace();
+      if (!_energy->valid()) {
+        _energy.reset();
+      }
+    }
+  }
+
+  std::optional<Power> sample() {
+    const auto watts = _energy ? _energy->sample().gpu : std::nullopt;
+    return watts && *watts >= 0 ? std::optional(Power{static_cast<std::uint64_t>(*watts * 1e6)}) : std::nullopt;
+  }
+
+ private:
+  std::optional<cf::EnergyModel> _energy;
+};
+
 // The "PerformanceStatistics" the GPU driver publishes on its IOAccelerator service (also read by Activity Monitor).
 class AcceleratorSource final : public StatusSource {
  public:
-  explicit AcceleratorSource(cf::io_ptr accelerator) : _accelerator(std::move(accelerator)) {}
+  AcceleratorSource(cf::io_ptr accelerator, const Gpu& gpu) : _accelerator(std::move(accelerator)), _power(gpu) {}
 
   void sample(GpuStatus& status) override {
+    fill(status.power, _power.sample());
     const auto statistics = cf::property(_accelerator.get(), CFSTR("PerformanceStatistics"));
     if (!statistics) {
       return;
@@ -65,6 +88,7 @@ class AcceleratorSource final : public StatusSource {
 
  private:
   cf::io_ptr _accelerator;
+  PowerReader _power;
 };
 
 }  // namespace
@@ -78,7 +102,7 @@ std::unique_ptr<StatusSource> os_source(const Gpu& gpu) {
   for (auto& accelerator : *accelerators) {
     const auto address = pci_address(accelerator.get());
     if ((wanted && address == wanted) || (!gpu.pci && !address)) {
-      return std::make_unique<AcceleratorSource>(std::move(accelerator));
+      return std::make_unique<AcceleratorSource>(std::move(accelerator), gpu);
     }
   }
   return nullptr;

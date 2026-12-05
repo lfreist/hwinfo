@@ -49,7 +49,47 @@ TEST(Smoke, Cpus) {
       EXPECT_EQ(core.type == hwinfo::CoreType::unknown, cpu.cores.front().type == hwinfo::CoreType::unknown);
       EXPECT_EQ(core.efficiency_class.has_value(), core.type != hwinfo::CoreType::unknown);
     }
+    if (cpu.tdp) {
+      EXPECT_LT(*cpu.tdp, hwinfo::Power{10'000'000'000});  // 10 kW: anything above is a misread unit
+    }
   }
+}
+
+TEST(Smoke, CpuPowerLimits) {
+  const auto limits = hwinfo::cpu_power_limits();
+  if (!limits) {
+    EXPECT_EQ(limits.error(), hwinfo::errc::not_supported) << limits.error().message();
+    return;
+  }
+  EXPECT_FALSE(limits->empty());
+  for (const auto& socket : *limits) {
+    // no order between the limits is guaranteed: firmware may set PL2 below PL1
+    for (const auto& power : {socket.sustained, socket.burst, socket.peak}) {
+      if (power) {
+        EXPECT_LT(*power, hwinfo::Power{10'000'000'000});
+      }
+    }
+  }
+}
+
+TEST(Smoke, CpuPowerSampler) {
+  hwinfo::CpuPowerSampler sampler;
+  std::this_thread::sleep_for(100ms);
+  const auto power = sampler.sample();
+  if (!power) {
+    // no counters (VMs, most ARM boards), or counters for root only (Linux)
+    EXPECT_TRUE(power.error() == hwinfo::errc::not_supported || power.error() == hwinfo::errc::permission_denied)
+        << power.error().message();
+    return;
+  }
+  if (power->package) {
+    EXPECT_LT(*power->package, hwinfo::Power{2'000'000'000});  // 2 kW
+  }
+  if (power->package && power->cores) {
+    EXPECT_LE(*power->cores, *power->package);
+  }
+  hwinfo::CpuPowerSampler moved = std::move(sampler);
+  EXPECT_TRUE(moved.sample());
 }
 
 #ifdef __linux__
@@ -247,6 +287,12 @@ TEST(Smoke, GpuSampler) {
     if (status->memory_used && status->memory_total) {
       EXPECT_LE(*status->memory_used, *status->memory_total);
     }
+    if (status->power_limit) {
+      EXPECT_GT(*status->power_limit, hwinfo::Power{0});
+      if (gpu.max_power_limit) {
+        EXPECT_LE(*status->power_limit, *gpu.max_power_limit);
+      }
+    }
   }
 }
 
@@ -272,6 +318,9 @@ TEST(Smoke, Gpus) {
     }
     for (const auto& api : gpu.compute_apis) {
       EXPECT_FALSE(api.name.empty());
+    }
+    if (gpu.power_limit && gpu.max_power_limit) {
+      EXPECT_LE(*gpu.power_limit, *gpu.max_power_limit);
     }
   }
 }

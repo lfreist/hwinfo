@@ -84,6 +84,16 @@ int main() {
         field("base frequency:", core.base_frequency);
         field("max frequency:", core.max_frequency);
       }
+      field("TDP:", cpu.tdp);
+      if (const auto limits = hwinfo::cpu_power_limits()) {
+        for (const auto& socket : *limits) {
+          if (socket.socket == cpu.socket) {
+            field("power limit (PL1):", socket.sustained);
+            field("burst limit (PL2):", socket.burst);
+            field("peak limit (PL4):", socket.peak);
+          }
+        }
+      }
     }
   }
 
@@ -146,6 +156,7 @@ int main() {
       field("max frequency:", gpu.max_frequency);
       field("max memory frequency:", gpu.max_memory_frequency);
       field("power limit:", gpu.power_limit);
+      field("max power limit:", gpu.max_power_limit);
       field("compute APIs:", join(gpu.compute_apis | std::views::transform([](const hwinfo::GpuApi& api) {
                                     return std::format("{} {}", api.name, api.version);
                                   })));

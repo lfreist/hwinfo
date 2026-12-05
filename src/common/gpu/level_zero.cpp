@@ -58,6 +58,9 @@ const SysmanApi* sysman() {
     lib.load(api.device_get_card_power_domain, "zesDeviceGetCardPowerDomain");
     lib.load(api.device_enum_power_domains, "zesDeviceEnumPowerDomains");
     lib.load(api.power_get_energy_counter, "zesPowerGetEnergyCounter");
+    lib.load(api.power_get_properties, "zesPowerGetProperties");
+    lib.load(api.power_get_limits, "zesPowerGetLimits");
+    lib.load(api.power_get_limits_ext, "zesPowerGetLimitsExt");
     lib.load(api.device_enum_engine_groups, "zesDeviceEnumEngineGroups");
     lib.load(api.engine_get_properties, "zesEngineGetProperties");
     lib.load(api.engine_get_activity, "zesEngineGetActivity");
@@ -133,32 +136,79 @@ std::string_view memory_type(std::int32_t type) {
                                                                     : std::string_view{};
 }
 
-// Memory type of the device local memory, from Sysman (matched by PCI address).
-std::optional<std::string> sysman_memory_type(const std::string& address) {
-  const SysmanApi* api = sysman();
-  if (api == nullptr || api->memory_get_properties == nullptr) {
-    return std::nullopt;
-  }
-  for (const auto driver : enumerate<zes_driver_handle_t>(api->driver_get)) {
-    for (const auto device : enumerate<zes_device_handle_t>(api->device_get, driver)) {
+// The Sysman device with the given PCI address.
+std::optional<zes_device_handle_t> sysman_device(const SysmanApi& api, const std::string& address) {
+  for (const auto driver : enumerate<zes_driver_handle_t>(api.driver_get)) {
+    for (const auto device : enumerate<zes_device_handle_t>(api.device_get, driver)) {
       auto pci = with_stype<zes_pci_properties_t>(ZES_STRUCTURE_TYPE_PCI_PROPERTIES);
-      if (api->device_pci_get_properties(device, &pci) != ZE_RESULT_SUCCESS ||
-          format_pci_address(pci.address.domain, pci.address.bus, pci.address.device, pci.address.function) !=
+      if (api.device_pci_get_properties(device, &pci) == ZE_RESULT_SUCCESS &&
+          format_pci_address(pci.address.domain, pci.address.bus, pci.address.device, pci.address.function) ==
               address) {
-        continue;
-      }
-      for (const auto module : enumerate<zes_mem_handle_t>(api->device_enum_memory_modules, device)) {
-        auto properties = with_stype<zes_mem_properties_t>(ZES_STRUCTURE_TYPE_MEM_PROPERTIES);
-        if (api->memory_get_properties(module, &properties) == ZE_RESULT_SUCCESS &&
-            properties.location == ZES_MEM_LOC_DEVICE) {
-          if (const auto name = memory_type(properties.type); !name.empty()) {
-            return std::string(name);
-          }
-        }
+        return device;
       }
     }
   }
   return std::nullopt;
+}
+
+// The power domain of the whole card (or package), or the first one.
+zes_pwr_handle_t power_domain(const SysmanApi& api, zes_device_handle_t device) {
+  zes_pwr_handle_t power = nullptr;
+  if (api.device_get_card_power_domain && api.device_get_card_power_domain(device, &power) == ZE_RESULT_SUCCESS &&
+      power != nullptr) {
+    return power;
+  }
+  const auto domains = enumerate<zes_pwr_handle_t>(api.device_enum_power_domains, device);
+  return domains.empty() ? nullptr : domains.front();
+}
+
+std::optional<Power> milliwatts(std::int32_t mw) {
+  return mw > 0 ? std::optional(static_cast<std::uint64_t>(mw) * PowerUnit::mW) : std::nullopt;
+}
+
+// Memory type of the device local memory, from Sysman.
+std::optional<std::string> sysman_memory_type(const SysmanApi& api, zes_device_handle_t device) {
+  if (api.memory_get_properties == nullptr) {
+    return std::nullopt;
+  }
+  for (const auto module : enumerate<zes_mem_handle_t>(api.device_enum_memory_modules, device)) {
+    auto properties = with_stype<zes_mem_properties_t>(ZES_STRUCTURE_TYPE_MEM_PROPERTIES);
+    if (api.memory_get_properties(module, &properties) == ZE_RESULT_SUCCESS &&
+        properties.location == ZES_MEM_LOC_DEVICE) {
+      if (const auto name = memory_type(properties.type); !name.empty()) {
+        return std::string(name);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Factory default and highest settable power limit, from Sysman.
+void sysman_power_limits(const SysmanApi& api, zes_device_handle_t device, Gpu& gpu) {
+  const auto power = power_domain(api, device);
+  if (power == nullptr || api.power_get_properties == nullptr) {
+    return;
+  }
+  // the default limit moved to an extension structure; drivers that do not know it reject the chain
+  auto default_limit = with_stype<zes_power_limit_ext_desc_t>(ZES_STRUCTURE_TYPE_POWER_LIMIT_EXT_DESC);
+  auto extension = with_stype<zes_power_ext_properties_t>(ZES_STRUCTURE_TYPE_POWER_EXT_PROPERTIES);
+  extension.defaultLimit = &default_limit;
+  auto properties = with_stype<zes_power_properties_t>(ZES_STRUCTURE_TYPE_POWER_PROPERTIES);
+  properties.pNext = &extension;
+  if (api.power_get_properties(power, &properties) == ZE_RESULT_SUCCESS) {
+    if (default_limit.limitUnit == ZES_LIMIT_UNIT_POWER) {
+      gpu.power_limit = milliwatts(default_limit.limit);
+    }
+  } else {
+    properties = with_stype<zes_power_properties_t>(ZES_STRUCTURE_TYPE_POWER_PROPERTIES);
+    if (api.power_get_properties(power, &properties) != ZE_RESULT_SUCCESS) {
+      return;
+    }
+  }
+  if (!gpu.power_limit) {
+    gpu.power_limit = milliwatts(properties.defaultLimit);
+  }
+  gpu.max_power_limit = milliwatts(properties.maxLimit);
 }
 
 Gpu read_device(const Core& api, ze_device_handle_t device, const ze_device_properties_t& properties,
@@ -237,8 +287,13 @@ Gpu read_device(const Core& api, ze_device_handle_t device, const ze_device_prop
         }
       }
     }
-    if (gpu.pci && gpu.pci->address) {
-      gpu.memory_type = sysman_memory_type(*gpu.pci->address);
+  }
+  if (const SysmanApi* sysman_api = sysman(); sysman_api && gpu.pci && gpu.pci->address) {
+    if (const auto zes = sysman_device(*sysman_api, *gpu.pci->address)) {
+      if (!integrated) {
+        gpu.memory_type = sysman_memory_type(*sysman_api, *zes);
+      }
+      sysman_power_limits(*sysman_api, *zes, gpu);
     }
   }
   // the last level cache of the GPU (L3 on Intel, which takes the role of other vendors' L2)
@@ -318,11 +373,7 @@ class LevelZeroSource final : public StatusSource {
     if (_engines.empty()) {
       _engines = std::move(_all);
     }
-    if (api.device_get_card_power_domain == nullptr ||
-        api.device_get_card_power_domain(device, &_power) != ZE_RESULT_SUCCESS) {
-      const auto domains = enumerate<zes_pwr_handle_t>(api.device_enum_power_domains, device);
-      _power = domains.empty() ? nullptr : domains.front();
-    }
+    _power = power_domain(api, device);
     for (const auto sensor : enumerate<zes_temp_handle_t>(api.device_enum_temperature_sensors, device)) {
       auto properties = with_stype<zes_temp_properties_t>(ZES_STRUCTURE_TYPE_TEMP_PROPERTIES);
       if (api.temperature_get_properties && api.temperature_get_properties(sensor, &properties) == ZE_RESULT_SUCCESS &&
@@ -360,6 +411,7 @@ class LevelZeroSource final : public StatusSource {
         fill(status.power, std::optional(Power{static_cast<std::uint64_t>(*watts * 1e6)}));
       }
     }
+    fill(status.power_limit, sustained_limit());
     std::optional<double> temperature;
     for (const auto sensor : _temperatures) {
       if (double celsius = 0; _api.temperature_get_state(sensor, &celsius) == ZE_RESULT_SUCCESS && celsius > 0) {
@@ -411,6 +463,32 @@ class LevelZeroSource final : public StatusSource {
     return result;
   }
 
+  // The sustained power limit in effect (PL1).
+  std::optional<Power> sustained_limit() const {
+    if (_power == nullptr) {
+      return std::nullopt;
+    }
+    if (std::uint32_t count = 0; _api.power_get_limits_ext &&
+                                 _api.power_get_limits_ext(_power, &count, nullptr) == ZE_RESULT_SUCCESS && count > 0) {
+      std::vector<zes_power_limit_ext_desc_t> limits(
+          count, with_stype<zes_power_limit_ext_desc_t>(ZES_STRUCTURE_TYPE_POWER_LIMIT_EXT_DESC));
+      if (_api.power_get_limits_ext(_power, &count, limits.data()) == ZE_RESULT_SUCCESS) {
+        for (const auto& limit : limits | std::views::take(count)) {
+          if (limit.level == ZES_POWER_LEVEL_SUSTAINED && limit.limitUnit == ZES_LIMIT_UNIT_POWER && limit.enabled) {
+            return milliwatts(limit.limit);
+          }
+        }
+        return std::nullopt;
+      }
+    }
+    if (zes_power_sustained_limit_t sustained{};
+        _api.power_get_limits && _api.power_get_limits(_power, &sustained, nullptr, nullptr) == ZE_RESULT_SUCCESS &&
+        sustained.enabled) {
+      return milliwatts(sustained.power);
+    }
+    return std::nullopt;
+  }
+
   std::optional<Hertz> frequency(zes_freq_handle_t domain) const {
     auto state = with_stype<zes_freq_state_t>(ZES_STRUCTURE_TYPE_FREQ_STATE);
     if (domain == nullptr || _api.frequency_get_state == nullptr ||
@@ -443,17 +521,8 @@ std::unique_ptr<StatusSource> level_zero_source(const Gpu& gpu) {
   if (api == nullptr) {
     return nullptr;
   }
-  for (const auto driver : enumerate<zes_driver_handle_t>(api->driver_get)) {
-    for (const auto device : enumerate<zes_device_handle_t>(api->device_get, driver)) {
-      auto pci = with_stype<zes_pci_properties_t>(ZES_STRUCTURE_TYPE_PCI_PROPERTIES);
-      if (api->device_pci_get_properties(device, &pci) == ZE_RESULT_SUCCESS &&
-          format_pci_address(pci.address.domain, pci.address.bus, pci.address.device, pci.address.function) ==
-              *gpu.pci->address) {
-        return std::make_unique<LevelZeroSource>(*api, device);
-      }
-    }
-  }
-  return nullptr;
+  const auto device = sysman_device(*api, *gpu.pci->address);
+  return device ? std::make_unique<LevelZeroSource>(*api, *device) : nullptr;
 }
 
 }  // namespace hwinfo::internal::gpu

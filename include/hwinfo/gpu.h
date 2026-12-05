@@ -59,7 +59,8 @@ struct GpuApi {
  *
  * The device list and the basic fields come from the operating system. Everything else is filled in from vendor and
  * compute libraries found at runtime (NVML and CUDA for NVIDIA, Level Zero for Intel, OpenCL for all vendors, amdgpu /
- * KFD sysfs for AMD on Linux), preferring the vendor's own library. Fields stay empty when no source provides them.
+ * KFD sysfs for AMD on Linux, ADLX for AMD on Windows), preferring the vendor's own library. Fields stay empty when no
+ * source provides them.
  */
 struct Gpu {
   std::uint32_t index = 0;  // position in gpus(); see there for the order
@@ -88,7 +89,10 @@ struct Gpu {
 
   std::optional<Hertz> max_frequency{};
   std::optional<Hertz> max_memory_frequency{};
+  // Board power limit (package power for integrated GPUs): the default the vendor configured, and the highest value
+  // the limit may be raised to. The limit in effect right now is GpuStatus::power_limit.
   std::optional<Power> power_limit{};
+  std::optional<Power> max_power_limit{};
 
   std::vector<GpuApi> compute_apis{};
   std::optional<PciDevice> pci{};  // absent for GPUs that are not PCI devices (Apple Silicon, most ARM SoCs)
@@ -104,10 +108,11 @@ struct GpuQuery {
   bool cuda = true;        // CUDA driver API (ships with the NVIDIA driver)
   bool level_zero = true;  // oneAPI Level Zero loader + Intel compute runtime
   bool opencl = true;      // OpenCL ICD loader + any vendor's OpenCL driver
+  bool adlx = true;        // AMD Device Library eXtra (ships with the AMD Software driver; Windows only)
 
   // Operating system information only: fast, never wakes up sleeping GPUs.
   static constexpr GpuQuery os_only() noexcept {
-    return {.nvml = false, .cuda = false, .level_zero = false, .opencl = false};
+    return {.nvml = false, .cuda = false, .level_zero = false, .opencl = false, .adlx = false};
   }
 };
 

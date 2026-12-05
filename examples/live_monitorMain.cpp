@@ -12,6 +12,7 @@
 #include <csignal>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -58,6 +59,7 @@ std::string bar(double ratio, int width = 20) {
 
 struct Snapshot {
   hwinfo::result<hwinfo::CpuLoad> cpu;
+  hwinfo::result<hwinfo::CpuPower> cpu_power;
   hwinfo::result<std::vector<hwinfo::Hertz>> frequencies;
   hwinfo::result<hwinfo::MemoryUsage> memory;
   std::vector<std::pair<std::filesystem::path, hwinfo::result<hwinfo::DiskSpace>>> disks;
@@ -75,10 +77,10 @@ std::string gpu_line(const hwinfo::GpuStatus& s) {
   }
   const std::string utilization =
       s.utilization ? std::format("{} {:5.1f}%", bar(*s.utilization, 14), *s.utilization * 100.0) : "n/a";
-  return std::format("{:<23}  mem {:>9} {}  {:>6}  {:>7}", utilization, or_dash(s.memory_used, "{:.2GiB}"),
+  return std::format("{:<23}  mem {:>9} {}  {:>6}  {:>7} / {}", utilization, or_dash(s.memory_used, "{:.2GiB}"),
                      s.memory_total ? std::format("of {:.1GiB}", *s.memory_total) : std::string{},
                      s.temperature ? std::format("{:.0f}°C", *s.temperature) : std::string("-"),
-                     or_dash(s.power, "{:.1W}"));
+                     or_dash(s.power, "{:.1W}"), or_dash(s.power_limit, "{:.0W}"));
 }
 
 }  // namespace
@@ -139,6 +141,12 @@ int main() {
     } else {
       line("CPU      : {}", s.cpu.error());
     }
+    if (s.cpu_power) {
+      line("CPU power: package {:>8}  cores {:>8}", or_dash(s.cpu_power->package, "{:.1W}"),
+           or_dash(s.cpu_power->cores, "{:.1W}"));
+    } else {
+      line("CPU power: {}", s.cpu_power.error());
+    }
 
     if (s.memory) {
       line("RAM  free: {:>10.2GiB}   available: {:>10.2GiB}", s.memory->free, s.memory->available);
@@ -167,9 +175,11 @@ int main() {
 
   hwinfo::Monitor monitor{
       1s,
-      [&mount_points, &gpu_samplers, sampler = hwinfo::CpuSampler{}]() mutable {
+      [&mount_points, &gpu_samplers, sampler = hwinfo::CpuSampler{},
+       power_sampler = std::make_shared<hwinfo::CpuPowerSampler>()]() mutable {
         return Snapshot{
             .cpu = sampler.sample(),
+            .cpu_power = power_sampler->sample(),
             .frequencies = hwinfo::cpu_frequencies(),
             .memory = hwinfo::memory_usage(),
             .disks = std::ranges::to<std::vector>(mount_points | std::views::transform([](const auto& path) {
