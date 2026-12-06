@@ -535,8 +535,8 @@ Interface 4
 1. Install hwinfo
    ```
    git clone https://github.com/lfreist/hwinfo && cd hwinfo
-   cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-   cmake --install build
+   cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release
+   cmake --install build --config Release
    ```
 2. Simply add the following to your `CMakeLists.txt` file:
     ```cmake
