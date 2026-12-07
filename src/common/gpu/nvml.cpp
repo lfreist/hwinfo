@@ -138,6 +138,7 @@ std::optional<std::string> architecture(nvmlDeviceArchitecture_t arch) {
 Gpu read_device(const Api& api, nvmlDevice_t device, const std::optional<std::string>& driver_version,
                 const std::optional<GpuApi>& cuda) {
   Gpu gpu;
+  gpu.vendor = "NVIDIA Corporation";
   gpu.name = string<NVML_DEVICE_NAME_V2_BUFFER_SIZE>(api.device_get_name, device).value_or("");
   if (const auto uuid = string<NVML_DEVICE_UUID_V2_BUFFER_SIZE>(api.device_get_uuid, device)) {
     gpu.uuid = parse_uuid(*uuid);
@@ -302,7 +303,9 @@ class NvmlSource final : public StatusSource {
 
 std::unique_ptr<StatusSource> nvml_source(const Gpu& gpu) {
   // check the vendor first: initializing NVML wakes up every NVIDIA GPU
-  if (!gpu.pci || gpu.pci->vendor_id != pci_vendor::nvidia) {
+  const bool nvidia_pci = gpu.pci && gpu.pci->vendor_id == pci_vendor::nvidia;
+  const bool nvidia_uuid = (!gpu.pci || gpu.pci->vendor_id == 0) && gpu.vendor == "NVIDIA" && gpu.uuid;
+  if (!nvidia_pci && !nvidia_uuid) {
     return nullptr;
   }
   const nvml::Api* api = nvml::api();
@@ -320,7 +323,7 @@ std::unique_ptr<StatusSource> nvml_source(const Gpu& gpu) {
       continue;
     }
     const Gpu identity = read_device(*api, device, std::nullopt, std::nullopt);
-    const bool same_address = gpu.pci->address && identity.pci && identity.pci->address == gpu.pci->address;
+    const bool same_address = gpu.pci && gpu.pci->address && identity.pci && identity.pci->address == gpu.pci->address;
     const bool same_uuid = gpu.uuid && identity.uuid == gpu.uuid;
     if (same_address || same_uuid) {
       return std::make_unique<NvmlSource>(*api, device);

@@ -9,6 +9,7 @@
 #include <hwinfo/hwinfo.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <thread>
 
@@ -263,6 +264,30 @@ TEST(Smoke, GpusWithoutVendorLibraries) {
     }
   }
 }
+
+#ifdef __linux__
+TEST(Smoke, NvmlSamplerMatchesUuidWithoutPci) {
+  if (!std::filesystem::exists("/sys/class/drm")) {
+    const auto os_only = hwinfo::gpus(hwinfo::GpuQuery::os_only());
+    ASSERT_TRUE(os_only) << os_only.error().message();
+    EXPECT_TRUE(os_only->empty());
+  }
+  const auto gpus = hwinfo::gpus({.nvml = true, .cuda = false, .level_zero = false, .opencl = false});
+  ASSERT_TRUE(gpus) << gpus.error().message();
+  const auto it = std::ranges::find_if(*gpus, [](const hwinfo::Gpu& gpu) {
+    return gpu.uuid && (gpu.vendor == "NVIDIA" || (gpu.pci && gpu.pci->vendor_id == 0x10de));
+  });
+  if (it == gpus->end()) {
+    GTEST_SKIP() << "No NVML GPU with a UUID available";
+  }
+  auto gpu = *it;
+  gpu.vendor = "NVIDIA";
+  gpu.pci.reset();
+  hwinfo::GpuSampler sampler(gpu, {.nvml = true, .cuda = false, .level_zero = false, .opencl = false});
+  const auto status = sampler.sample();
+  EXPECT_TRUE(status) << (status ? "" : status.error().message());
+}
+#endif
 
 TEST(Smoke, GpuSampler) {
   const auto gpus = hwinfo::gpus();
