@@ -183,19 +183,37 @@ std::optional<PcieLink> max_pcie_link(const fs::path& pci) {
   return link;
 }
 
+// Default and maximum power limit from the hwmon interface of the driver, in microwatts: amdgpu and nouveau name them
+// power1_cap_default / power1_cap_max, i915 and xe (discrete GPUs) report the rated limit as power1_rated_max.
+void read_hwmon_power_limits(const fs::path& device, Gpu& gpu) {
+  if (internal::read_attribute(device / "power" / "runtime_status") == "suspended") {
+    return;  // reading hwmon attributes wakes the GPU up
+  }
+  const auto microwatts = [](const fs::path& path) -> std::optional<Power> {
+    const auto value = internal::read_number_attribute<std::uint64_t>(path);
+    return value && *value > 0 ? std::optional(Power{*value}) : std::nullopt;
+  };
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(device / "hwmon", ec)) {
+    auto limit = microwatts(entry.path() / "power1_cap_default");
+    if (!limit) {
+      limit = microwatts(entry.path() / "power1_rated_max");
+    }
+    if (limit) {
+      gpu.power_limit = limit;
+    }
+    if (const auto max = microwatts(entry.path() / "power1_cap_max")) {
+      gpu.max_power_limit = max;
+    }
+  }
+}
+
 void read_amdgpu(const fs::path& device, Gpu& gpu) {
   if (const auto vbios = internal::read_attribute(device / "vbios_version")) {
     gpu.vbios_version = vbios;
   }
   if (const auto serial = internal::read_attribute(device / "serial_number"); serial && !serial->empty()) {
     gpu.serial = serial;
-  }
-  std::error_code ec;
-  for (const auto& entry : fs::directory_iterator(device / "hwmon", ec)) {
-    if (const auto cap = internal::read_number_attribute<std::uint64_t>(entry.path() / "power1_cap_default");
-        cap && *cap > 0) {
-      gpu.power_limit = Power{*cap};  // microwatts
-    }
   }
   if (!gpu.pci || !gpu.pci->address) {
     return;
@@ -208,6 +226,7 @@ void read_amdgpu(const fs::path& device, Gpu& gpu) {
   if (!domain || !bus || !slot || !function) {
     return;
   }
+  std::error_code ec;
   for (const auto& node : fs::directory_iterator("/sys/class/kfd/kfd/topology/nodes", ec)) {
     const auto content = internal::read_file(node.path() / "properties");
     if (!content) {
@@ -392,6 +411,7 @@ result<std::vector<Gpu>> gpus(const GpuQuery& query) {
     if (driver == "amdgpu") {
       read_amdgpu(device, gpu);
     }
+    read_hwmon_power_limits(device, gpu);
     if (const auto vram = internal::read_number_attribute<std::uint64_t>(device / "mem_info_vram_total")) {
       gpu.dedicated_memory = Bytes{*vram};
     }

@@ -67,6 +67,10 @@ struct Cpu {
   std::vector<std::string> flags{};  // ISA extensions / feature flags, e.g. "avx2", "neon"
   std::vector<Core> cores{};
 
+  // Thermal design power the package is specified for. Linux only (Intel RAPL; AMD and other platforms do not expose
+  // it). The power limits in effect are dynamic: see cpu_power_limits(); the power draw: CpuPowerSampler.
+  std::optional<Power> tdp{};
+
   [[nodiscard]] bool has_flag(std::string_view flag) const { return std::ranges::find(flags, flag) != flags.end(); }
   // Whether the CPU mixes core types, e.g. P- and E-cores.
   [[nodiscard]] bool is_hybrid() const {

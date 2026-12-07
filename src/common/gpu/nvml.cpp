@@ -59,6 +59,8 @@ const Api* api() {
     lib.load(api.device_get_memory_bus_width, "nvmlDeviceGetMemoryBusWidth");
     lib.load(api.device_get_power_management_default_limit, "nvmlDeviceGetPowerManagementDefaultLimit");
     lib.load(api.device_get_power_usage, "nvmlDeviceGetPowerUsage");
+    lib.load(api.device_get_enforced_power_limit, "nvmlDeviceGetEnforcedPowerLimit");
+    lib.load(api.device_get_power_management_limit_constraints, "nvmlDeviceGetPowerManagementLimitConstraints");
     lib.load(api.device_get_max_pcie_link_generation, "nvmlDeviceGetMaxPcieLinkGeneration");
     lib.load(api.device_get_max_pcie_link_width, "nvmlDeviceGetMaxPcieLinkWidth");
     lib.load(api.device_get_curr_pcie_link_generation, "nvmlDeviceGetCurrPcieLinkGeneration");
@@ -181,6 +183,11 @@ Gpu read_device(const Api& api, nvmlDevice_t device, const std::optional<std::st
   if (const auto mw = uint(api.device_get_power_management_default_limit, device); mw && *mw > 0) {
     gpu.power_limit = std::uint64_t{*mw} * PowerUnit::mW;
   }
+  if (unsigned int min_mw = 0, max_mw = 0;
+      api.device_get_power_management_limit_constraints &&
+      api.device_get_power_management_limit_constraints(device, &min_mw, &max_mw) == NVML_SUCCESS && max_mw > 0) {
+    gpu.max_power_limit = std::uint64_t{max_mw} * PowerUnit::mW;
+  }
   if (cuda) {
     gpu.compute_apis.push_back(*cuda);
   }
@@ -253,6 +260,9 @@ class NvmlSource final : public StatusSource {
     }
     if (const auto mw = uint(_api.device_get_power_usage, _device)) {
       fill(status.power, std::optional(std::uint64_t{*mw} * PowerUnit::mW));
+    }
+    if (const auto mw = uint(_api.device_get_enforced_power_limit, _device); mw && *mw > 0) {
+      fill(status.power_limit, std::optional(std::uint64_t{*mw} * PowerUnit::mW));
     }
     fill(status.frequency, clock(NVML_CLOCK_GRAPHICS));
     fill(status.memory_frequency, clock(NVML_CLOCK_MEM));

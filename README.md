@@ -210,13 +210,18 @@ hwinfo::CpuSampler sampler;                          // takes a baseline, no glo
 std::this_thread::sleep_for(500ms);
 auto load = sampler.sample();                        // result<CpuLoad>: total and per-thread utilization in [0, 1]
 
+hwinfo::CpuPowerSampler power;                       // CPU energy counters (Linux: root only)
+auto watts = power.sample();                         // result<CpuPower>: average package / core power
+auto limits = hwinfo::cpu_power_limits();            // result<std::vector<CpuPowerLimits>>: PL1 / PL2 / PL4 now
+
 auto frequencies = hwinfo::cpu_frequencies();        // result<std::vector<Hertz>>
 auto ram = hwinfo::memory_usage();                   // result<MemoryUsage>: total, free, available
 auto space = hwinfo::disk_space("/");                // result<DiskSpace>: capacity, free, available
 auto battery = hwinfo::battery_status(0);            // result<BatteryStatus>: state, charge in [0, 1]
 
 hwinfo::GpuSampler gpu((*hwinfo::gpus())[0]);       // like CpuSampler, for one GPU
-auto status = gpu.sample();                          // result<GpuStatus>: utilization, VRAM used, temperature, power, ...
+auto status = gpu.sample();                          // result<GpuStatus>: utilization, VRAM used, temperature, power,
+                                                     // power limit in effect, ...
 
 // periodic updates on a background thread (std::jthread), stopped on destruction
 hwinfo::Monitor monitor{1s, [s = hwinfo::CpuSampler{}]() mutable { return s.sample(); },
@@ -238,7 +243,8 @@ library is simply skipped.
 |--------------------------------------------------------|-----------------------|--------------------------------------------------------------------------------------------------------|
 | NVML (`libnvidia-ml` / `nvml.dll`)                     | NVIDIA driver         | marketing name, UUID, architecture, CUDA cores, clocks, VRAM, bus width, power limit, VBIOS; live data |
 | CUDA driver API (`libcuda` / `nvcuda.dll`)             | NVIDIA driver         | SM count, compute capability, L2 cache                                                                 |
-| Level Zero (`libze_loader` / `ze_loader.dll`)          | Intel compute runtime | Xe-cores, EUs, IP version / architecture, memory, PCIe; live data via Sysman                           |
+| Level Zero (`libze_loader` / `ze_loader.dll`)          | Intel compute runtime | Xe-cores, EUs, IP version / architecture, memory, PCIe, power limits; live data via Sysman             |
+| ADLX (`amdadlx64.dll`, Windows only)                   | AMD Software driver   | live data: power, temperature, clocks, utilization, VRAM                                               |
 | OpenCL (`libOpenCL` / `OpenCL.dll` / OpenCL.framework) | any vendor's driver   | compute units, clocks, memory, cache (fallback for all vendors)                                        |
 
 AMD GPUs on Linux are covered by the amdgpu / KFD sysfs files of the kernel driver (no ROCm needed). Vendor libraries
@@ -258,7 +264,9 @@ Things to know:
   does. `GpuSampler` does not wake up a suspended GPU (Linux): it reports `suspended` instead.
 - WSL may not support all NVML properties or monitoring metrics; unavailable fields remain empty.
 - Live data of Intel integrated GPUs needs access to the i915 / xe perf PMU (`perf_event_paranoid` <= 2 or
-  `CAP_PERFMON`); otherwise utilization stays empty.
+  `CAP_PERFMON`); otherwise utilization stays empty. Their power comes from RAPL, which Linux lets only root read.
+- Power on macOS comes from IOReport, a private framework (Apple Silicon), and the SMC's package power sensor (Intel
+  Macs). Both are undocumented and may stop working with a macOS update; the values then stay empty.
 
 ## Supported Components
 
@@ -277,12 +285,15 @@ Things to know:
 |                  | Utilization (`CpuSampler`)                                                    |          ✔️          |                              ✔️                               |                      ✔️                      |
 |                  | Current frequency                                                             |          ✔️          |                        Intel (nominal)                        |                      ✔️                      |
 |                  | Vulnerabilities (`cpu_vulnerabilities`)                                       |          ✔️          |                               ➖                               |        ✔️ (speculation control flags)        |
+|                  | TDP, power limits (`cpu_power_limits`)                                        |        Intel         |                               ➖                               |                      ➖                       |
+|                  | Power draw (`CpuPowerSampler`)                                                |  root (Intel, AMD)   |                 Apple Silicon; Intel: package                 |             Intel (energy meter)             |
 | GPU              | Vendor, model, PCI id / address                                               |          ✔️          |                              ✔️                               |                      ✔️                      |
 |                  | Integrated / discrete, unified memory                                         |          ✔️          |                              ✔️                               |                      ✔️                      |
 |                  | Driver version                                                                |          ✔️          |                              ❌                               |                      ✔️                      |
 |                  | Memory size                                                                   |          ✔️          |                              ✔️                               |                      ✔️                      |
-|                  | UUID, architecture, compute capability, cores, clocks, bus width, power limit |  NVIDIA, Intel, AMD  |                              ❌                               |                NVIDIA, Intel                 |
-|                  | Utilization, VRAM used, temperature, power (`GpuSampler`)                     |  NVIDIA, Intel, AMD  |                      utilization, memory                      | ✔️ (utilization, memory); NVIDIA, Intel: all |
+|                  | UUID, architecture, compute capability, cores, clocks, bus width              |  NVIDIA, Intel, AMD  |                              ❌                               |                NVIDIA, Intel                 |
+|                  | Default / max / current power limit                                           |  NVIDIA, Intel, AMD  |                               ❌                               |                NVIDIA, Intel                 |
+|                  | Utilization, VRAM used, temperature, power (`GpuSampler`)                     |  NVIDIA, Intel, AMD  |           utilization, memory; power: Apple Silicon           | utilization, memory; NVIDIA, Intel, AMD: all |
 | Memory (RAM)     | Total                                                                         |          ✔️          |                              ✔️                               |                      ✔️                      |
 |                  | Modules (vendor, model, serial, size, frequency)                              |         root         |                          Intel only                           |                      ✔️                      |
 |                  | Modules without root (vendor, size, type)                                     |          ➖           |                         Apple Silicon                         |                      ➖                       |
@@ -353,12 +364,13 @@ The CMake options control which components will be built and available in the li
 - `HWINFO_DISK` "Enable disk detection" (default to `ON`)
 - `HWINFO_RAM` "Enable RAM detection" (default to `ON`)
 - `HWINFO_GPU` "Enable GPU detection" (default to `ON`)
-- `HWINFO_GPU_BACKENDS` "Load vendor GPU libraries (NVML, CUDA, Level Zero, OpenCL) at runtime, if installed"
+- `HWINFO_GPU_BACKENDS` "Load vendor GPU libraries (NVML, CUDA, Level Zero, OpenCL, ADLX) at runtime, if installed"
   (default to `ON`)
 - `HWINFO_BATTERY` "Enable battery detection" (default to `ON`)
 - `HWINFO_NETWORK` "Enable network interface detection" (default to `ON`)
 
-The monitoring functions are part of their component's library: `CpuSampler` and `cpu_frequencies()` of `cpu`,
+The monitoring functions are part of their component's library: `CpuSampler`, `CpuPowerSampler`,
+`cpu_power_limits()` and `cpu_frequencies()` of `cpu`,
 `memory_usage()` of `ram`, `battery_status()` of `battery` and `GpuSampler` of `gpu`; `disk_space()` and `Monitor` are
 header-only. `virtualization()` and `resource_limits()` are part of the `os` library.
 

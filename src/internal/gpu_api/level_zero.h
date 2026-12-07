@@ -55,10 +55,13 @@ constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_PCI_PROPERTIES = 0x2;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_ENGINE_PROPERTIES = 0x5;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_FREQ_PROPERTIES = 0x9;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_MEM_PROPERTIES = 0xb;
+constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_POWER_PROPERTIES = 0xd;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_TEMP_PROPERTIES = 0x14;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_PCI_STATE = 0x17;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_FREQ_STATE = 0x1b;
 constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_MEM_STATE = 0x1e;
+constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_POWER_LIMIT_EXT_DESC = 0x27;
+constexpr zes_structure_type_t ZES_STRUCTURE_TYPE_POWER_EXT_PROPERTIES = 0x28;
 
 constexpr std::int32_t ZES_ENGINE_GROUP_ALL = 0;
 constexpr std::int32_t ZES_ENGINE_GROUP_COMPUTE_ALL = 1;
@@ -69,6 +72,8 @@ constexpr std::int32_t ZES_FREQ_DOMAIN_MEMORY = 1;
 constexpr std::int32_t ZES_MEM_LOC_DEVICE = 1;
 constexpr std::int32_t ZES_TEMP_SENSORS_GLOBAL = 0;
 constexpr std::int32_t ZES_TEMP_SENSORS_GPU = 1;
+constexpr std::int32_t ZES_POWER_LEVEL_SUSTAINED = 1;
+constexpr std::int32_t ZES_LIMIT_UNIT_POWER = 2;
 
 // ze_api.h
 
@@ -215,6 +220,45 @@ struct zes_power_energy_counter_t {
   std::uint64_t timestamp;  // microseconds
 };
 
+struct zes_power_properties_t {
+  zes_structure_type_t stype;
+  void* pNext;
+  ze_bool_t onSubdevice;
+  std::uint32_t subdeviceId;
+  ze_bool_t canControl;
+  ze_bool_t isEnergyThresholdSupported;
+  std::int32_t defaultLimit;  // mW, -1 if unknown (deprecated: zes_power_ext_properties_t)
+  std::int32_t minLimit;      // mW, -1 if unknown
+  std::int32_t maxLimit;      // mW, -1 if unknown
+};
+
+struct zes_power_sustained_limit_t {
+  ze_bool_t enabled;
+  std::int32_t power;     // mW
+  std::int32_t interval;  // ms
+};
+
+struct zes_power_limit_ext_desc_t {
+  zes_structure_type_t stype;
+  const void* pNext;
+  std::int32_t level;      // zes_power_level_t
+  std::int32_t source;     // zes_power_source_t
+  std::int32_t limitUnit;  // zes_limit_unit_t
+  ze_bool_t enabledStateLocked;
+  ze_bool_t enabled;
+  ze_bool_t intervalValueLocked;
+  std::int32_t interval;  // ms
+  ze_bool_t limitValueLocked;
+  std::int32_t limit;  // in limitUnit (mW or mA)
+};
+
+struct zes_power_ext_properties_t {
+  zes_structure_type_t stype;
+  void* pNext;
+  std::int32_t domain;                       // zes_power_domain_t
+  zes_power_limit_ext_desc_t* defaultLimit;  // filled in if not null
+};
+
 struct zes_engine_properties_t {
   zes_structure_type_t stype;
   void* pNext;
@@ -286,6 +330,12 @@ using zesTemperatureGetState_t = ze_result_t(HWINFO_ZE_CALL*)(zes_temp_handle_t 
 using zesDeviceGetCardPowerDomain_t = ze_result_t(HWINFO_ZE_CALL*)(zes_device_handle_t device, zes_pwr_handle_t* power);
 using zesPowerGetEnergyCounter_t = ze_result_t(HWINFO_ZE_CALL*)(zes_pwr_handle_t power,
                                                                 zes_power_energy_counter_t* energy);
+using zesPowerGetProperties_t = ze_result_t(HWINFO_ZE_CALL*)(zes_pwr_handle_t power,
+                                                             zes_power_properties_t* properties);
+using zesPowerGetLimits_t = ze_result_t(HWINFO_ZE_CALL*)(zes_pwr_handle_t power, zes_power_sustained_limit_t* sustained,
+                                                         void* burst, void* peak);
+using zesPowerGetLimitsExt_t = ze_result_t(HWINFO_ZE_CALL*)(zes_pwr_handle_t power, std::uint32_t* count,
+                                                            zes_power_limit_ext_desc_t* limits);
 using zesEngineGetProperties_t = ze_result_t(HWINFO_ZE_CALL*)(zes_engine_handle_t engine,
                                                               zes_engine_properties_t* properties);
 using zesEngineGetActivity_t = ze_result_t(HWINFO_ZE_CALL*)(zes_engine_handle_t engine, zes_engine_stats_t* stats);
@@ -308,6 +358,10 @@ static_assert(sizeof(zes_mem_properties_t) == 48);
 static_assert(sizeof(zes_mem_state_t) == 40);
 static_assert(sizeof(zes_freq_properties_t) == 48);
 static_assert(sizeof(zes_freq_state_t) == 64);
+static_assert(sizeof(zes_power_properties_t) == 40);
+static_assert(sizeof(zes_power_sustained_limit_t) == 12);
+static_assert(sizeof(zes_power_limit_ext_desc_t) == 48);
+static_assert(sizeof(zes_power_ext_properties_t) == 32);
 
 // A value-initialized structure with its `stype` set, as Level Zero requires for every queried structure.
 template <typename T>
@@ -329,6 +383,9 @@ struct SysmanApi {
   zesDeviceGetCardPowerDomain_t device_get_card_power_domain = nullptr;
   zesDeviceEnum_t<zes_pwr_handle_t> device_enum_power_domains = nullptr;
   zesPowerGetEnergyCounter_t power_get_energy_counter = nullptr;
+  zesPowerGetProperties_t power_get_properties = nullptr;
+  zesPowerGetLimits_t power_get_limits = nullptr;
+  zesPowerGetLimitsExt_t power_get_limits_ext = nullptr;
   zesDeviceEnum_t<zes_engine_handle_t> device_enum_engine_groups = nullptr;
   zesEngineGetProperties_t engine_get_properties = nullptr;
   zesEngineGetActivity_t engine_get_activity = nullptr;

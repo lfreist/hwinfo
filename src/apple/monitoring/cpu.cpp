@@ -9,9 +9,13 @@
 #include <mach/mach.h>
 
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <vector>
 
+#include "internal/apple_ioreport.h"
 #include "internal/apple_mach.h"
+#include "internal/apple_smc.h"
 #include "internal/cpu_ticks.h"
 #include "internal/sysctl.h"
 
@@ -46,6 +50,54 @@ result<std::vector<detail::CpuTicks>> internal::read_cpu_ticks() {
 
 // TODO: Low Power Mode (pmset "powermode" / "lowpowermode") has no public C API.
 result<PowerProfile> power_profile() { return PowerProfile{}; }
+
+// macOS has no API for the power limits of the CPU.
+result<std::vector<CpuPowerLimits>> cpu_power_limits() {
+  return std::unexpected(error{errc::not_supported, "macOS does not report CPU power limits"});
+}
+
+// ----- CpuPowerSampler: IOReport (Apple Silicon) or SMC (Intel) ----------------------------------------------------
+
+struct CpuPowerSampler::State {
+  internal::apple::EnergyModel energy;
+  std::optional<internal::apple::Smc> smc;  // only opened if there is no energy model (Intel Macs)
+};
+
+namespace {
+
+std::optional<Power> microwatts(std::optional<double> watts) {
+  return watts && *watts >= 0 ? std::optional(Power{static_cast<std::uint64_t>(*watts * 1e6)}) : std::nullopt;
+}
+
+}  // namespace
+
+CpuPowerSampler::CpuPowerSampler() : _state(std::make_unique<State>()) {
+  if (!_state->energy.valid()) {
+    _state->smc.emplace();
+  }
+}
+
+CpuPowerSampler::CpuPowerSampler(CpuPowerSampler&&) noexcept = default;
+CpuPowerSampler& CpuPowerSampler::operator=(CpuPowerSampler&&) noexcept = default;
+CpuPowerSampler::~CpuPowerSampler() = default;
+
+result<CpuPower> CpuPowerSampler::sample() {
+  if (!_state) {
+    return std::unexpected(error{errc::not_supported, "moved-from CpuPowerSampler"});
+  }
+  CpuPower power;
+  if (_state->energy.valid()) {
+    // the CPU clusters only: IOReport reports no package power
+    power.cores = microwatts(_state->energy.sample().cpu);
+    return power;
+  }
+  // Intel Macs: the SMC's instantaneous reading of the package power (RAPL)
+  power.package = microwatts(_state->smc->watts("PCPT"));
+  if (!power.package) {
+    return std::unexpected(error{errc::not_supported, "no CPU energy counters (IOReport) or power sensor (SMC)"});
+  }
+  return power;
+}
 
 result<std::vector<Hertz>> cpu_frequencies() {
   const auto logical = internal::sysctl_value<std::uint32_t>("hw.logicalcpu");

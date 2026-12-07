@@ -151,6 +151,7 @@ void overlay(Gpu& gpu, const Gpu& device) {
   take(gpu.max_frequency, device.max_frequency);
   take(gpu.max_memory_frequency, device.max_memory_frequency);
   take(gpu.power_limit, device.power_limit);
+  take(gpu.max_power_limit, device.max_power_limit);
   if (device.pci) {
     if (!gpu.pci) {
       gpu.pci = device.pci;

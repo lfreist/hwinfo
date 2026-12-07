@@ -19,6 +19,7 @@
 #include "internal/core_types.h"
 #include "internal/file.h"
 #include "internal/procfs.h"
+#include "internal/rapl.h"
 
 namespace hwinfo {
 
@@ -114,6 +115,7 @@ result<std::vector<Cpu>> cpus() {
 
   const auto intel_hybrid = intel_hybrid_ranks();
 
+  const auto rapl = internal::rapl::socket_power();
   std::vector<Cpu> result;
   result.reserve(sockets.size());
   for (const auto& [socket_id, cores] : sockets) {
@@ -137,6 +139,9 @@ result<std::vector<Cpu>> cpus() {
     }
     cpu.physical_cores = static_cast<std::uint32_t>(cpu.cores.size());
     internal::assign_core_types(cpu.cores, core_ranks);
+    if (const auto it = rapl.find(cpu.socket); it != rapl.end()) {
+      cpu.tdp = it->second.tdp;
+    }
     result.push_back(std::move(cpu));
   }
   return result;

@@ -32,6 +32,9 @@ struct GpuSampler::State {
     if (query.level_zero) {
       add(internal::gpu::level_zero_source(gpu));
     }
+    if (query.adlx) {
+      add(internal::gpu::adlx_source(gpu));
+    }
 #endif
     add(internal::gpu::os_source(gpu));
     GpuStatus baseline;

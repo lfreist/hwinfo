@@ -84,7 +84,7 @@ endif ()
 if (HWINFO_CPU)
     hwinfo_add_component(cpu
             SOURCES common/cpu_sampler.cpp ${HWINFO_PLATFORM}/monitoring/cpu.cpp ${HWINFO_WMI_SOURCES}
-            PRIVATE_LINK $<$<BOOL:${WIN32}>:ntdll> $<$<BOOL:${WIN32}>:powrprof>)
+            PRIVATE_LINK $<$<BOOL:${WIN32}>:ntdll> $<$<BOOL:${WIN32}>:powrprof> $<$<BOOL:${WIN32}>:cfgmgr32>)
 endif()
 
 if (HWINFO_DISK)
@@ -105,6 +105,7 @@ if (HWINFO_GPU)
             ${HWINFO_PLATFORM}/monitoring/gpu.cpp)
     if (HWINFO_GPU_BACKENDS)
         list(APPEND HWINFO_GPU_SOURCES
+                common/gpu/adlx.cpp
                 common/gpu/cuda.cpp
                 common/gpu/intel.cpp
                 common/gpu/level_zero.cpp

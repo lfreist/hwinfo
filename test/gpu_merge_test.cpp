@@ -49,6 +49,7 @@ TEST(GpuMerge, MatchesByPciAddressAndOverridesOsValues) {
   nvidia.vendor = "NVIDIA";
   nvidia.max_frequency = 3105_MHz;
   nvidia.power_limit = 60_W;
+  nvidia.max_power_limit = 95_W;
   const std::vector<BackendResult> results{{nvidia}};
   merge(gpus, results);
 
@@ -56,8 +57,10 @@ TEST(GpuMerge, MatchesByPciAddressAndOverridesOsValues) {
   EXPECT_EQ(gpus[1].vendor, "OS vendor");  // the OS (pci.ids) vendor name is kept
   EXPECT_EQ(gpus[1].max_frequency, 3105_MHz);
   EXPECT_EQ(gpus[1].power_limit, 60_W);
+  EXPECT_EQ(gpus[1].max_power_limit, 95_W);
   EXPECT_EQ(gpus[0].name, "OS name");  // untouched
   EXPECT_FALSE(gpus[0].power_limit);
+  EXPECT_FALSE(gpus[0].max_power_limit);
 }
 
 TEST(GpuMerge, HigherPriorityBackendWins) {
