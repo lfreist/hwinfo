@@ -22,10 +22,15 @@
 #include <cmath>
 #include <cstdint>
 #include <utility>
+#include <vector>
+#include <windows.h>
+#include <cfgmgr32.h>
 
 #include "internal/dynamic_library.h"
 #include "internal/gpu_api/adlx.h"
 #include "internal/strings.h"
+#include "internal/pci.h"
+#include "internal/adlx_match.h"
 
 namespace hwinfo::internal::gpu {
 
@@ -123,7 +128,28 @@ Ref<IADLXPerformanceMonitoringServices> performance_services(IADLXSystem* system
   return services;
 }
 
-// Identity of an ADLX GPU (name, PCI ids, type, LUID). Asks the driver's GPU object only, never the GPU itself: no
+// Resolve an ADLX PNP instance ID to the PCI location used by the OS backend.
+std::optional<std::string> pci_address(std::string instance) {
+  if (!instance.starts_with("PCI") || instance.size() < 4 || instance[3] != char(92)) return std::nullopt;
+  DEVINST node{};
+  if (CM_Locate_DevNodeA(&node, instance.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return std::nullopt;
+  const auto property = [node](ULONG key) -> std::optional<DWORD> {
+    DWORD value = 0, type = 0;
+    ULONG size = sizeof(value);
+    if (CM_Get_DevNode_Registry_PropertyW(node, key, &type, &value, &size, 0) != CR_SUCCESS ||
+        type != REG_DWORD || size != sizeof(value)) return std::nullopt;
+    return value;
+  };
+  const auto bus = property(CM_DRP_BUSNUMBER);
+  const auto address = property(CM_DRP_ADDRESS);
+  if (!bus || !address) return std::nullopt;
+  const auto device = (*address >> 16) & 0xffff;
+  const auto function = *address & 0xffff;
+  if (*bus > 0xff || device > 0x1f || function > 7) return std::nullopt;
+  return format_pci_address(0, *bus, device, function);
+}
+
+// Identity of an ADLX GPU (name, PCI ids and location, type). Asks the driver's GPU object only, never the GPU itself: no
 // call here wakes up a powered-down GPU.
 Gpu identify(IADLXGPU* device) {
   Gpu gpu;
@@ -132,17 +158,15 @@ Gpu identify(IADLXGPU* device) {
   const auto device_id = hex_id(string(device, device->pVtbl->DeviceId));
   if (vendor_id && device_id) {
     gpu.pci = PciDevice{.vendor_id = *vendor_id, .device_id = *device_id};
+    if (const auto pnp = string(device, device->pVtbl->PNPString)) gpu.pci->address = pci_address(*pnp);
   }
   if (int type = 0; succeeded(device->pVtbl->Type(device, &type))) {
     gpu.type = type == GPUTYPE_INTEGRATED ? GpuType::integrated
                : type == GPUTYPE_DISCRETE ? GpuType::discrete
                                           : GpuType::unknown;
   }
-  if (const auto extended = gpu2(device)) {
-    if (ADLX_LUID luid{}; succeeded(extended.get()->pVtbl->LUID(extended.get(), &luid))) {
-      gpu.luid = std::uint64_t{static_cast<std::uint32_t>(luid.highPart)} << 32 | luid.lowPart;
-    }
-  }
+  // Some AMD drivers crash on LUID even after QueryInterface succeeds.
+  // Match by PCI location when available; the OS backend supplies the LUID.
   return gpu;
 }
 
@@ -233,26 +257,19 @@ std::unique_ptr<StatusSource> adlx_source(const Gpu& gpu) {
   if (system == nullptr) {
     return nullptr;
   }
-  std::unique_ptr<StatusSource> source;
-  std::size_t candidates = 0;
-  Ref<IADLXGPU> only_candidate;
+  std::vector<PciDevice> identities;
+  std::vector<Ref<IADLXGPU>> devices;
   for_each_gpu(system, [&](Ref<IADLXGPU> device) {
     const Gpu identity = identify(device.get());
-    if (gpu.luid && identity.luid == gpu.luid) {
-      source = std::make_unique<AdlxSource>(system, std::move(device));
-      return true;
-    }
-    // without LUID (drivers before ADLX 1.2): by PCI device id, if unambiguous
-    if (!identity.luid && identity.pci && identity.pci->device_id == gpu.pci->device_id) {
-      ++candidates;
-      only_candidate = std::move(device);
+    if (identity.pci) {
+      identities.push_back(*identity.pci);
+      devices.push_back(std::move(device));
     }
     return false;
   });
-  if (!source && candidates == 1) {
-    source = std::make_unique<AdlxSource>(system, std::move(only_candidate));
-  }
-  return source;
+  const auto match = match_adlx_gpu(*gpu.pci, identities);
+  if (!match) return nullptr;
+  return std::make_unique<AdlxSource>(system, std::move(devices[*match]));
 }
 
 }  // namespace hwinfo::internal::gpu

@@ -102,7 +102,7 @@ struct IADLXGPU2Vtbl {
   void* IsExternal;
   Get_t<IADLXGPU, const char*> Name;
   void* DriverPath;
-  void* PNPString;
+  Get_t<IADLXGPU, const char*> PNPString;
   void* HasDesktops;
   void* TotalVRAM;
   void* VRAMType;

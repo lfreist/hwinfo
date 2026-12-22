@@ -27,6 +27,7 @@ add_executable(hwinfo_tests
         smbios_test.cpp
         gpu_test.cpp
         gpu_merge_test.cpp
+        adlx_match_test.cpp
         ${PROJECT_SOURCE_DIR}/src/common/gpu/intel.cpp
         ${PROJECT_SOURCE_DIR}/src/common/gpu/merge.cpp
         ${PROJECT_SOURCE_DIR}/src/common/gpu/nvidia.cpp

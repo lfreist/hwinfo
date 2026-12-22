@@ -115,7 +115,7 @@ if (HWINFO_GPU)
     endif ()
     hwinfo_add_component(gpu
             SOURCES ${HWINFO_GPU_SOURCES} ${HWINFO_WMI_SOURCES}
-            PRIVATE_LINK $<$<BOOL:${WIN32}>:dxgi> $<$<BOOL:${WIN32}>:pdh> ${CMAKE_DL_LIBS})
+            PRIVATE_LINK $<$<BOOL:${WIN32}>:dxgi> $<$<BOOL:${WIN32}>:pdh> $<$<BOOL:${WIN32}>:cfgmgr32> ${CMAKE_DL_LIBS})
     if (NOT HWINFO_GPU_BACKENDS)
         target_compile_definitions(hwinfo_gpu PRIVATE HWINFO_GPU_NO_BACKENDS)
     endif ()
